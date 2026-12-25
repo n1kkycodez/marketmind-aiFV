@@ -112,6 +112,30 @@ def go_home():
     st.session_state["price_range"] = "1Y"
 
 
+def render_ai_question(ticker: str, info: dict) -> None:
+    key = groq_key()
+    if not key:
+        return
+    with st.form(f"ask_{ticker}"):
+        question = st.text_input("Ask AI about this company", max_chars=llm.MAX_QUESTION,
+                                 placeholder="How does this company make money?")
+        asked = st.form_submit_button("Ask")
+    if not asked or not question.strip():
+        return
+    used = st.session_state.get("ai_summaries", 0)
+    if used >= AI_SUMMARIES_PER_VISIT:
+        st.info("You've reached this visit's limit for AI answers. Everything else still works.")
+        return
+    st.session_state["ai_summaries"] = used + 1
+    try:
+        with st.spinner("Answering and checking the numbers..."):
+            answer = llm.answer_question(question, company_facts(info), key)
+        st.caption("AI answer, based only on this page's company data. It can be wrong.")
+        st.text(answer)
+    except llm.SummaryError as error:
+        st.warning(str(error))
+
+
 def render_company_page(ticker: str):
     loader = StagedLoader()
     loader.advance(0)
@@ -177,6 +201,7 @@ def render_company_page(ticker: str):
 
     render_executive_summary(summary)
     render_ai_summary_button(ticker_upper, info)
+    render_ai_question(ticker_upper, info)
 
     render_financial_snapshot(info, price, pct_change)
 

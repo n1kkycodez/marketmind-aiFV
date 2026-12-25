@@ -66,6 +66,10 @@ The same tests run on GitHub after every push. They use fake market data, so the
 - There is no password reset, because a safe one needs an email service. Login attempts aren't rate-limited.
 - Trades use the latest available price, even when the market is closed.
 
+## Ask AI
+
+With a `GROQ_API_KEY` set, a company page also has a question box. The model gets only that page's company data, and an answer with a number that isn't in the data is discarded. The check can't catch every wrong sentence.
+
 ## AI assistance
 
 I built the first versions and used AI coding tools, including Claude, along the way. Claude wrote most of the v3.1 update: the fixes, tests, lessons and AI summary check.

@@ -108,3 +108,24 @@ def test_ai_service_failure_is_handled():
         raise requests.ConnectionError()
     with pytest.raises(llm.SummaryError):
         llm.write_summary(FACTS, "key", post=broken)
+
+
+def test_ai_question_sends_facts_and_question():
+    sent = {}
+
+    def fake_post(url, **kwargs):
+        sent.update(kwargs["json"])
+        return FakeResponse("Revenue grew 25%.")
+
+    assert llm.answer_question("Is it growing?", FACTS, "key", post=fake_post) == "Revenue grew 25%."
+    assert "Question: Is it growing?" in sent["messages"][1]["content"]
+
+
+def test_ai_answer_cannot_borrow_a_number_from_the_question():
+    with pytest.raises(llm.SummaryError):
+        llm.answer_question("Will it reach 900?", FACTS, "key", post=lambda *a, **k: FakeResponse("Yes, 900."))
+
+
+def test_blank_ai_question_is_rejected():
+    with pytest.raises(llm.SummaryError):
+        llm.answer_question("   ", FACTS, "key")
