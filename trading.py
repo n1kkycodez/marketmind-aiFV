@@ -1,116 +1,64 @@
 """
 trading.py
-Buy/sell logic for the paper trading simulator. Uses live prices from
-data.py (the same yfinance layer the main research app uses) so the
-simulation reflects real market prices, while every dollar is virtual —
-nothing here ever touches a real brokerage or moves real money.
+Paper trading rules. Prices come from data.py, storage from database.py.
+Every dollar is virtual.
 """
 
 from __future__ import annotations
+import math
 
 import database as db
 from data import get_ticker_info, resolve_current_price
+from utils import clean_ticker
 
 
-def get_live_price(ticker: str) -> float | None:
-    info = get_ticker_info(ticker)
-    if info is None:
-        return None
-    return resolve_current_price(info)
-
-
-def buy_stock(user_id: int, ticker: str, shares: float) -> tuple[bool, str]:
-    ticker = ticker.upper()
+def place_trade(user_id: int, action: str, ticker: str, shares: float) -> tuple[bool, str]:
+    """Returns (success, message to show)."""
+    symbol = clean_ticker(ticker)
+    if symbol is None:
+        return False, "Enter a ticker, such as AAPL."
+    shares = round(shares, 4) if math.isfinite(shares) else 0
     if shares <= 0:
         return False, "Enter a positive number of shares."
 
-    price = get_live_price(ticker)
+    info = get_ticker_info(symbol)
+    price = resolve_current_price(info) if info else None
     if price is None:
-        return False, f"Couldn't find a live price for {ticker}. Check the symbol."
+        return False, f"Couldn't get a price for {symbol}. Check the symbol, or try again in a minute."
 
-    cost = shares * price
-    user = db.get_user_by_id(user_id)
-    if user["cash_balance"] < cost:
-        return False, f"Not enough cash. This trade costs {cost:,.2f}, you have {user['cash_balance']:,.2f}."
+    try:
+        realized = db.execute_trade(user_id, symbol, action, shares, price)
+    except db.TradeError as error:
+        return False, str(error)
 
-    existing = db.get_holding(user_id, ticker)
-    if existing:
-        total_shares = existing["shares"] + shares
-        # Weighted-average cost basis, the standard approach for tracking
-        # a position built from multiple purchases at different prices.
-        new_avg = ((existing["shares"] * existing["avg_price"]) + (shares * price)) / total_shares
-        db.upsert_holding(user_id, ticker, total_shares, new_avg)
-    else:
-        db.upsert_holding(user_id, ticker, shares, price)
-
-    db.update_cash_balance(user_id, user["cash_balance"] - cost)
-    db.record_trade(user_id, ticker, "BUY", shares, price)
-    return True, f"Bought {shares:g} shares of {ticker} at {price:,.2f}."
-
-
-def sell_stock(user_id: int, ticker: str, shares: float) -> tuple[bool, str]:
-    ticker = ticker.upper()
-    if shares <= 0:
-        return False, "Enter a positive number of shares."
-
-    holding = db.get_holding(user_id, ticker)
-    if holding is None or holding["shares"] < shares:
-        held = holding["shares"] if holding else 0
-        return False, f"You only hold {held:g} shares of {ticker}."
-
-    price = get_live_price(ticker)
-    if price is None:
-        return False, f"Couldn't find a live price for {ticker}. Check the symbol."
-
-    proceeds = shares * price
-    realized_pl = (price - holding["avg_price"]) * shares
-
-    remaining = holding["shares"] - shares
-    if remaining <= 0:
-        db.delete_holding(user_id, ticker)
-    else:
-        db.upsert_holding(user_id, ticker, remaining, holding["avg_price"])
-
-    user = db.get_user_by_id(user_id)
-    db.update_cash_balance(user_id, user["cash_balance"] + proceeds)
-    db.record_trade(user_id, ticker, "SELL", shares, price, realized_pl=realized_pl)
-
-    pl_word = "gain" if realized_pl >= 0 else "loss"
-    return True, f"Sold {shares:g} shares of {ticker} at {price:,.2f} — realized {pl_word} of {abs(realized_pl):,.2f}."
+    if action == "BUY":
+        return True, f"Bought {shares:g} shares of {symbol} at {price:,.2f}."
+    word = "gain" if realized >= 0 else "loss"
+    return True, f"Sold {shares:g} shares of {symbol} at {price:,.2f}, a realized {word} of {abs(realized):,.2f}."
 
 
 def get_portfolio_snapshot(user_id: int) -> dict:
-    """
-    Cash + holdings (with live prices, unrealized P/L) + total account
-    value. Shaped to be easy to feed into the same ai.py scoring/insight
-    functions the main Portfolio Analyzer already uses.
-    """
+    """Cash, holdings at the latest price, and total account value."""
     user = db.get_user_by_id(user_id)
-    holdings = db.get_holdings(user_id)
-
     rows = []
-    holdings_value = 0.0
-    for h in holdings:
-        info = get_ticker_info(h["ticker"])
-        if info is None:
-            continue
+    for h in db.get_holdings(user_id):
+        info = get_ticker_info(h["ticker"]) or {}
         price = resolve_current_price(info)
-        if price is None:
-            continue
-        market_value = h["shares"] * price
-        holdings_value += market_value
+        # Without a price, value the position at cost. Leaving it out would
+        # make the account look like it lost the money.
+        value_at = price if price is not None else h["avg_price"]
         rows.append({
             "ticker": h["ticker"],
-            "name": info.get("shortName", h["ticker"]),
+            "name": info.get("shortName") or h["ticker"],
             "sector": info.get("sector") or "Other",
             "shares": h["shares"],
             "avg_price": h["avg_price"],
             "price": price,
-            "market_value": market_value,
-            "unrealized_pl": (price - h["avg_price"]) * h["shares"],
+            "market_value": h["shares"] * value_at,
+            "unrealized_pl": (value_at - h["avg_price"]) * h["shares"],
             "beta": info.get("beta"),
         })
-
+    holdings_value = sum(r["market_value"] for r in rows)
     return {
         "cash_balance": user["cash_balance"],
         "holdings_value": holdings_value,

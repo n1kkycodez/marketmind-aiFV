@@ -6,14 +6,16 @@ app.py should mostly just call functions from this file in sequence.
 
 from __future__ import annotations
 import re
-from pathlib import Path
 import streamlit as st
 import plotly.graph_objects as go
 
 from utils import (
     format_currency, format_market_cap, format_percent, format_ratio,
-    render_stars, sentiment_color, pct_change_color, safe_get,
+    render_stars, sentiment_color, pct_change_color, safe_get, esc, safe_link,
 )
+from lessons import LESSONS, is_correct
+
+REPO_URL = "https://github.com/n1kkycodez/marketmind-aiFV"
 
 
 def _html(markup: str) -> str:
@@ -48,6 +50,19 @@ def inject_custom_css() -> None:
         html, body, [class*="css"] {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
         }
+
+        /* Streamlit's own classes changed, so the rule above stopped matching
+           and the site fell back to another font. Icons need their own font. */
+        .stApp, .stApp p, .stApp li, .stApp input, .stApp button, .stApp label, .stApp textarea {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+
+        /* Streamlit colors and underlines links, which turned the gradient
+           buttons' text blue. */
+        .stApp a.mm-cta-primary, .stApp a.mm-topnav-cta { color: #ffffff !important; text-decoration: none !important; }
+        .stApp a.mm-cta-secondary, .stApp a.mm-topnav-logo, .stApp a.mm-news-headline { color: var(--mm-text-primary) !important; text-decoration: none !important; }
+        .stApp .mm-topnav-links a, .stApp .mm-footer-links a { color: var(--mm-text-secondary) !important; text-decoration: none !important; }
+        .stApp a:focus-visible, .stApp button:focus-visible { outline: 3px solid #a78bfa !important; outline-offset: 3px; }
 
         #MainMenu, header, footer {visibility: hidden;}
         .block-container {
@@ -840,6 +855,40 @@ def inject_custom_css() -> None:
             max-width: 1360px;
         }
         .mm-final-cta .mm-h2 { margin-bottom: 0.4rem; }
+
+        .mm-lesson p { margin: 0 0 0.8rem 0; line-height: 1.6; max-width: 68ch; }
+        .mm-lesson-example {
+            background: #fafafa; border-radius: 12px; padding: 14px 16px;
+            line-height: 1.55; max-width: 68ch; margin-bottom: 0.8rem;
+        }
+        .mm-badges { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 1rem; }
+        .mm-badge {
+            border: 1px solid var(--mm-border); border-radius: 14px; padding: 10px 16px;
+            font-size: 0.88rem; background: #ffffff;
+        }
+        .mm-badge b { display: block; }
+        .mm-badge span { color: var(--mm-text-secondary); }
+        .mm-badge-locked { background: #fafafa; }
+        .mm-badge-locked .mm-badge-icon { filter: grayscale(1); opacity: 0.45; }
+        .mm-score-part {
+            display: grid; grid-template-columns: 1fr auto 3.5rem; gap: 14px;
+            padding: 9px 0; border-bottom: 1px solid var(--mm-border); font-size: 0.92rem; text-align: left;
+        }
+        .mm-score-part:last-child { border-bottom: none; }
+        .mm-score-part b { text-align: right; }
+        .mm-note { color: var(--mm-text-secondary); font-size: 0.85rem; line-height: 1.5; margin-top: 10px; }
+
+        @media (max-width: 700px) {
+            .mm-hero-logo { font-size: 2.7rem; }
+            .mm-hero-tagline { font-size: 1.2rem; }
+            .mm-hero-wrap { min-height: 60vh; }
+            .mm-topnav-links { display: none; }
+            .mm-section { padding: 2.5rem 0.5rem; }
+            .mm-feature-grid { grid-template-columns: 1fr; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .stApp *, .stApp *::before { animation: none !important; transition: none !important; }
+        }
         </style>
         """), unsafe_allow_html=True)
 
@@ -868,18 +917,18 @@ def render_main_nav(experience: str | None, page: str, watchlist_count: int = 0,
             st.session_state["page"] = "home"
             st.rerun()
     with r_col:
-        if st.button("📈 Research", key="nav_research", use_container_width=True,
+        if st.button("📈 Research", key="nav_research", width="stretch",
                      type="primary" if experience == "research" else "secondary"):
             st.session_state["experience"] = "research"
             st.session_state["page"] = "home"
             st.rerun()
     with l_col:
-        if st.button("🎓 Learn", key="nav_learn", use_container_width=True,
+        if st.button("🎓 Learn", key="nav_learn", width="stretch",
                      type="primary" if experience == "learn" else "secondary"):
             st.session_state["experience"] = "learn"
             st.rerun()
     with e_col:
-        if st.button("🔍 Explore", key="nav_explore", use_container_width=True,
+        if st.button("🔍 Explore", key="nav_explore", width="stretch",
                      type="primary" if experience == "explore" else "secondary"):
             st.session_state["experience"] = "explore"
             st.rerun()
@@ -887,13 +936,13 @@ def render_main_nav(experience: str | None, page: str, watchlist_count: int = 0,
     if experience == "research":
         with watch_col:
             label = f"★ ({watchlist_count})" if watchlist_count else "☆ Watchlist"
-            if st.button(label, key="nav_watchlist", use_container_width=True,
+            if st.button(label, key="nav_watchlist", width="stretch",
                          type="primary" if page == "watchlist" else "secondary"):
                 st.session_state["page"] = "watchlist"
                 st.rerun()
         with portfolio_col:
             label = f"Portfolio ({portfolio_count})" if portfolio_count else "Portfolio"
-            if st.button(label, key="nav_portfolio", use_container_width=True,
+            if st.button(label, key="nav_portfolio", width="stretch",
                          type="primary" if page == "portfolio" else "secondary"):
                 st.session_state["page"] = "portfolio"
                 st.rerun()
@@ -901,44 +950,11 @@ def render_main_nav(experience: str | None, page: str, watchlist_count: int = 0,
     st.markdown(_html("<div style='height:8px'></div>"), unsafe_allow_html=True)
 
 
-def _render_product_showcase(image_filename: str, title: str, description: str, button_label: str, experience_key: str) -> None:
-    """
-    One product's screenshot row: title, screenshot (or an honest
-    placeholder if the file hasn't been added yet), description, and a
-    real 'Learn More' button that switches straight into that experience.
-
-    Drop actual screenshots into a `screenshots/` folder next to app.py,
-    named research.png / learn.png / explore.png, and they'll show up
-    here automatically — no code changes needed.
-    """
-    st.markdown(_html(f"<div class='mm-h2' style='font-size:1.3rem; text-align:left; margin-top:2.5rem;'>{title}</div>"), unsafe_allow_html=True)
-
-    image_path = Path(__file__).parent / "screenshots" / image_filename
-    if image_path.exists():
-        with st.container(border=True):
-            st.image(str(image_path), use_container_width=True)
-    else:
-        st.markdown(_html(f"""
-            <div class="mm-showcase-placeholder">
-                <div style="font-size:1.6rem; margin-bottom:6px;">🖼️</div>
-                <div>Add <code>screenshots/{image_filename}</code> next to app.py to show a real screenshot here.</div>
-            </div>
-            """), unsafe_allow_html=True)
-
-    st.markdown(_html(f"<div style='color:var(--mm-text-secondary); font-size:0.95rem; margin:10px 0 12px 0;'>{description}</div>"), unsafe_allow_html=True)
-    if st.button(button_label, key=f"showcase_{experience_key}"):
-        st.session_state["experience"] = experience_key
-        if experience_key == "research":
-            st.session_state["page"] = "home"
-        st.rerun()
-
-
 def render_landing_page() -> None:
     """
     The full marketing landing page — sticky nav, hero, animated background,
-    product cards, explainer sections, screenshots, feature grid, final CTA,
-    and footer. This replaces the old bare three-card chooser as the very
-    first screen someone sees.
+    product cards, explainer sections, feature grid, final CTA and footer.
+    Only list features here that the app really has.
     """
     # --- Sticky glassmorphism nav ---------------------------------------
     st.markdown(_html("""
@@ -952,7 +968,7 @@ def render_landing_page() -> None:
                 <a href="#mm-products">Learn</a>
                 <a href="#mm-products">Explore</a>
                 <a href="#mm-about">About</a>
-                <a href="https://github.com" target="_blank">GitHub</a>
+                <a href="https://github.com/n1kkycodez/marketmind-aiFV" target="_blank">GitHub</a>
             </div>
             <a href="#mm-products" class="mm-topnav-cta">Get Started</a>
         </div>
@@ -969,21 +985,14 @@ def render_landing_page() -> None:
             <div class="mm-hero-logo">MarketMind <span class="mm-rainbow-text">AI</span></div>
             <div class="mm-hero-tagline">Research Smarter. Learn Faster. Invest Better.</div>
             <div class="mm-hero-desc">
-                AI-powered equity research, market discovery, portfolio analysis, and investing
-                education — all in one modern platform.
+                Look up a company, see why it scores the way it does, then practice
+                with $5,000 in virtual cash.
             </div>
             <div class="mm-cta-row">
                 <a href="#mm-products" class="mm-cta-primary">Get Started</a>
-                <a href="#mm-demo-note" class="mm-cta-secondary">Watch Demo</a>
+                <a href="https://github.com/n1kkycodez/marketmind-aiFV" target="_blank" class="mm-cta-secondary">View the Code</a>
             </div>
-            <div class="mm-social-proof">Powered by live market data and AI-powered research</div>
-        </div>
-        """), unsafe_allow_html=True)
-
-    # "Watch Demo" is an honest placeholder for now — no video exists yet.
-    st.markdown(_html("""
-        <div id="mm-demo-note" style="text-align:center; margin-top:-1.5rem;">
-            <span class="mm-cta-note">Demo video coming soon — for now, jump straight into a product below.</span>
+            <div class="mm-social-proof">Free to use. No account needed.</div>
         </div>
         """), unsafe_allow_html=True)
 
@@ -993,9 +1002,8 @@ def render_landing_page() -> None:
             <div class="mm-eyebrow">Why another investing platform?</div>
             <div class="mm-h2" style="font-size:1.6rem;">Most platforms overwhelm beginners.</div>
             <div class="mm-h2-desc">
-                Most AI tools hallucinate financial information.<br/><br/>
-                MarketMind combines real market data with AI-powered research to make investing
-                easier to understand.
+                MarketMind shows its work. Every company score lists the points it added,
+                the points it took away and the number behind each one.
             </div>
         </div>
         """), unsafe_allow_html=True)
@@ -1016,12 +1024,11 @@ def render_landing_page() -> None:
             <div class="mm-experience-card">
                 <div class="mm-experience-icon">📈</div>
                 <div class="mm-experience-title">MarketMind Research</div>
-                <div class="mm-experience-desc">Professional equity research with AI summaries, financial
-                analysis, competitor insights, news sentiment, portfolio analysis, and institutional-style
-                reports.</div>
+                <div class="mm-experience-desc">Search a company for its key numbers, price chart, scored
+                headlines, bull and bear points, and a score you can check line by line.</div>
             </div>
             """), unsafe_allow_html=True)
-        if st.button("Enter Research", key="choose_research", use_container_width=True, type="primary"):
+        if st.button("Enter Research", key="choose_research", width="stretch", type="primary"):
             st.session_state["experience"] = "research"
             st.session_state["page"] = "home"
             st.rerun()
@@ -1032,12 +1039,12 @@ def render_landing_page() -> None:
                 <div class="mm-rainbow-border-inner mm-experience-card" style="border:none; box-shadow:none;">
                     <div class="mm-experience-icon">🎓</div>
                     <div class="mm-experience-title">MarketMind Learn</div>
-                    <div class="mm-experience-desc">Interactive investing education with lessons, quizzes,
-                    AI explanations, achievements, and a live $5,000 virtual portfolio.</div>
+                    <div class="mm-experience-desc">Six short lessons with quizzes and badges, plus a
+                    $5,000 virtual portfolio that trades at real market prices.</div>
                 </div>
             </div>
             """), unsafe_allow_html=True)
-        if st.button("Enter Learn", key="choose_learn", use_container_width=True, type="primary"):
+        if st.button("Enter Learn", key="choose_learn", width="stretch", type="primary"):
             st.session_state["experience"] = "learn"
             st.rerun()
 
@@ -1046,11 +1053,11 @@ def render_landing_page() -> None:
             <div class="mm-experience-card">
                 <div class="mm-experience-icon">🔍</div>
                 <div class="mm-experience-title">MarketMind Explore</div>
-                <div class="mm-experience-desc">Discover sectors, trending stocks, ETFs, market movers,
-                earnings, and investment opportunities.</div>
+                <div class="mm-experience-desc">Browse AI companies, chipmakers, dividend payers, ETFs
+                and today’s biggest movers when you don’t have a ticker in mind.</div>
             </div>
             """), unsafe_allow_html=True)
-        if st.button("Enter Explore", key="choose_explore", use_container_width=True, type="primary"):
+        if st.button("Enter Explore", key="choose_explore", width="stretch", type="primary"):
             st.session_state["experience"] = "explore"
             st.rerun()
 
@@ -1058,7 +1065,7 @@ def render_landing_page() -> None:
     st.markdown(_html("""
         <div class="mm-section mm-fade mm-fade-2" style="padding-top:1rem;">
             <div class="mm-eyebrow">How it works</div>
-            <div class="mm-h2">From a ticker to a decision</div>
+            <div class="mm-h2">From a ticker to a clearer picture</div>
             <div class="mm-timeline">
                 <div class="mm-timeline-step">
                     <div class="mm-timeline-num">STEP 1</div>
@@ -1077,7 +1084,7 @@ def render_landing_page() -> None:
                 <div class="mm-timeline-arrow">→</div>
                 <div class="mm-timeline-step">
                     <div class="mm-timeline-num">STEP 4</div>
-                    <div class="mm-timeline-label">Invest Smarter</div>
+                    <div class="mm-timeline-label">Practice</div>
                 </div>
             </div>
         </div>
@@ -1085,18 +1092,14 @@ def render_landing_page() -> None:
 
     # --- Features grid ----------------------------------------------------
     features = [
-        ("🧠", "AI Equity Research", "Executive summaries and investment theses generated from live company data."),
-        ("📡", "Live Market Data", "Real-time prices, charts, and fundamentals pulled straight from the market."),
-        ("📊", "Portfolio Analysis", "Sector allocation, concentration, and diversification scoring at a glance."),
-        ("💚", "Financial Health Scores", "Revenue growth, profitability, balance sheet, and valuation — rated simply."),
-        ("⚖️", "Investment Thesis", "Bull case, bear case, catalysts, and risks laid out side by side."),
-        ("📰", "News Sentiment", "Headlines scored positive, neutral, or negative, from real financial feeds."),
-        ("🥊", "Competitor Analysis", "See how a company stacks up against its closest peers."),
-        ("📈", "Interactive Charts", "Zoomable price history across 1D to 5Y, styled to stay out of your way."),
-        ("💵", "Virtual Portfolio", "Practice investing with $5,000 in virtual cash and real market prices."),
-        ("🎓", "Investing Lessons", "Bite-sized lessons on the concepts that actually matter."),
-        ("🏆", "Achievements", "Milestones and badges that make learning to invest feel like progress."),
-        ("🔍", "Market Discovery", "Browse sectors, ETFs, and trending names without needing a ticker in mind."),
+        ("🧮", "Explainable Score", "Strong, mixed or weak, with every point shown."),
+        ("⚖️", "Bull and Bear Points", "Each point appears only when the company's numbers support it."),
+        ("📰", "News Sentiment", "Recent headlines scored positive, neutral or negative."),
+        ("📈", "Interactive Charts", "Price history from one day to five years."),
+        ("🥊", "Peer Comparison", "Growth, margins and P/E next to close competitors."),
+        ("📊", "Portfolio Analysis", "Sector mix, largest position and market sensitivity."),
+        ("💵", "Paper Trading", "Average cost, realized gains and full trade history."),
+        ("🎓", "Lessons and Badges", "Six short lessons that end in a quiz."),
     ]
     cards_html = "".join(f"""
         <div class="mm-feature-card">
@@ -1108,7 +1111,7 @@ def render_landing_page() -> None:
     st.markdown(_html(f"""
         <div class="mm-section mm-fade mm-fade-2">
             <div class="mm-eyebrow">Everything in one place</div>
-            <div class="mm-h2">Built for how people actually research stocks</div>
+            <div class="mm-h2">What you can do here</div>
             <div style="height:1.5rem;"></div>
             <div class="mm-feature-grid">{cards_html}</div>
         </div>
@@ -1117,13 +1120,10 @@ def render_landing_page() -> None:
     # --- Trusted data sources ----------------------------------------------
     st.markdown(_html("""
         <div class="mm-section-narrow mm-fade mm-fade-3">
-            <div class="mm-eyebrow">Powered by real data</div>
+            <div class="mm-eyebrow">Where the data comes from</div>
             <div class="mm-source-row">
                 <span class="mm-source-badge">Yahoo Finance</span>
-                <span class="mm-source-badge">SEC Filings</span>
-                <span class="mm-source-badge">Financial News APIs</span>
-                <span class="mm-source-badge">OpenAI</span>
-                <span class="mm-source-badge">+ more soon</span>
+                <span class="mm-source-badge">Google News</span>
             </div>
         </div>
         """), unsafe_allow_html=True)
@@ -1135,11 +1135,10 @@ def render_landing_page() -> None:
             <div class="mm-creator-card">
                 <div class="mm-creator-avatar">NC</div>
                 <div class="mm-creator-name">Nikhil Channamraju</div>
-                <div class="mm-creator-role">Computer Science + Pre-Business · UNC Chapel Hill</div>
+                <div class="mm-creator-role">UNC-Chapel Hill, studying computer science and business</div>
                 <div class="mm-creator-bio">
-                    Passionate about AI, finance, and building modern software. Built MarketMind AI to
-                    combine artificial intelligence with professional-quality equity research, while
-                    making investing more accessible to everyone.
+                    I built MarketMind to make company research easier to follow for people who are
+                    new to investing.
                 </div>
             </div>
         </div>
@@ -1149,12 +1148,12 @@ def render_landing_page() -> None:
     st.markdown(_html("""
         <div class="mm-final-cta mm-fade mm-fade-4">
             <div class="mm-h2">Ready to research smarter?</div>
-            <div class="mm-h2-desc">Start using MarketMind AI today.</div>
+            <div class="mm-h2-desc">Pick any company you already know.</div>
         </div>
         """), unsafe_allow_html=True)
     _, cta_col, _ = st.columns([2, 1, 2])
     with cta_col:
-        if st.button("Launch Research", key="final_cta_launch", use_container_width=True, type="primary"):
+        if st.button("Launch Research", key="final_cta_launch", width="stretch", type="primary"):
             st.session_state["experience"] = "research"
             st.session_state["page"] = "home"
             st.rerun()
@@ -1166,49 +1165,19 @@ def render_landing_page() -> None:
                 <a href="#mm-products">Research</a>
                 <a href="#mm-products">Learn</a>
                 <a href="#mm-products">Explore</a>
-                <a href="https://github.com" target="_blank">GitHub</a>
-                <a href="https://linkedin.com" target="_blank">LinkedIn</a>
-                <a href="mailto:hello@marketmind.ai">Contact</a>
+                <a href="https://github.com/n1kkycodez/marketmind-aiFV" target="_blank">GitHub</a>
             </div>
-            <div class="mm-footer-version">MarketMind AI · v3.0</div>
+            <div class="mm-footer-version">MarketMind AI v3.1. For education only, not financial advice. Prices may be delayed.</div>
         </div>
         """), unsafe_allow_html=True)
 
 
-# Backwards-compatible alias — older code / notes may still reference the
-# original name.
-render_experience_chooser = render_landing_page
 
 
 
 # ----------------------------------------------------------------------
 # Navigation
 # ----------------------------------------------------------------------
-
-def render_nav_bar(current_page: str, watchlist_count: int, portfolio_count: int = 0) -> None:
-    """Research experience's internal nav — Explore and Learn have moved
-    out to the top-level experience switcher, so this only needs Home/
-    Watchlist/Portfolio now."""
-    logo_col, watch_col, portfolio_col = st.columns([5, 2, 2])
-    with logo_col:
-        if st.button("MarketMind Research", key="nav_home", type="secondary"):
-            st.session_state["page"] = "home"
-            st.session_state["ticker"] = None
-            st.rerun()
-    with watch_col:
-        label = f"★ Watchlist ({watchlist_count})" if watchlist_count else "☆ Watchlist"
-        if st.button(label, key="nav_watchlist", use_container_width=True,
-                     type="primary" if current_page == "watchlist" else "secondary"):
-            st.session_state["page"] = "watchlist"
-            st.rerun()
-    with portfolio_col:
-        label = f"Portfolio ({portfolio_count})" if portfolio_count else "Portfolio"
-        if st.button(label, key="nav_portfolio", use_container_width=True,
-                     type="primary" if current_page == "portfolio" else "secondary"):
-            st.session_state["page"] = "portfolio"
-            st.rerun()
-    st.markdown(_html("<div style='height:8px'></div>"), unsafe_allow_html=True)
-
 
 # ----------------------------------------------------------------------
 # Watchlist page
@@ -1230,7 +1199,7 @@ def render_watchlist_page(rows: list[dict]) -> None:
             st.markdown(_html(f"""
                 <div style="padding-top:10px;">
                     <span style="font-weight:700; font-family:'IBM Plex Mono', monospace;">{row['ticker']}</span>
-                    <span style="color:var(--mm-text-secondary); margin-left:8px;">{row['name']}</span>
+                    <span style="color:var(--mm-text-secondary); margin-left:8px;">{esc(row['name'])}</span>
                 </div>
                 """), unsafe_allow_html=True)
         with c2:
@@ -1245,13 +1214,13 @@ def render_watchlist_page(rows: list[dict]) -> None:
                 </div>
                 """), unsafe_allow_html=True)
         with c3:
-            if st.button("View", key=f"view_{row['ticker']}", use_container_width=True):
+            if st.button("View", key=f"view_{row['ticker']}", width="stretch"):
                 st.session_state["ticker"] = row["ticker"]
                 st.session_state["page"] = "company"
                 st.session_state["price_range"] = "1Y"
                 st.rerun()
         with c4:
-            if st.button("Remove", key=f"remove_{row['ticker']}", use_container_width=True):
+            if st.button("Remove", key=f"remove_{row['ticker']}", width="stretch"):
                 from data import remove_from_watchlist
                 remove_from_watchlist(row["ticker"])
                 st.rerun()
@@ -1264,7 +1233,7 @@ def render_watchlist_page(rows: list[dict]) -> None:
 def render_home_hero() -> str | None:
     st.markdown(_html("<div style='height: 4vh'></div>"), unsafe_allow_html=True)
     st.markdown(_html("<div class='mm-logo'>MarketMind</div>"), unsafe_allow_html=True)
-    st.markdown(_html("<div class='mm-subtitle'>AI-Powered Equity Research</div>"), unsafe_allow_html=True)
+    st.markdown(_html("<div class='mm-subtitle'>Company research that shows its work</div>"), unsafe_allow_html=True)
 
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
@@ -1277,13 +1246,13 @@ def render_home_hero() -> str | None:
 
 def render_market_pulse(summary_text: str) -> None:
     render_section_title("Today's Market")
-    st.markdown(_html(f"<div class='mm-card'>{summary_text}</div>"), unsafe_allow_html=True)
+    st.markdown(_html(f"<div class='mm-card'>{esc(summary_text)}</div>"), unsafe_allow_html=True)
 
 
 def render_index_cards(indices: list[dict]) -> None:
     render_section_title("Markets")
     if not indices:
-        st.markdown(_html("<div class='mm-card'>Market data unavailable right now.</div>"), unsafe_allow_html=True)
+        st.markdown(_html("<div class='mm-card'>Yahoo Finance isn't responding right now. Try again in a minute. Company search may still work.</div>"), unsafe_allow_html=True)
         return
 
     cols = st.columns(len(indices))
@@ -1294,7 +1263,7 @@ def render_index_cards(indices: list[dict]) -> None:
             st.markdown(_html(f"""
                 <div class="mm-metric-card">
                     <div class="mm-metric-label">{idx['name']}</div>
-                    <div class="mm-metric-value">{format_currency(idx['price'], decimals=0) if idx['price'] and idx['price'] > 1000 else format_ratio(idx['price'])}</div>
+                    <div class="mm-metric-value">{idx['price']:,.0f}</div>
                     <div class="mm-metric-delta" style="color:{color}">{arrow} {format_percent(idx['pct_change'])}</div>
                 </div>
                 """), unsafe_allow_html=True)
@@ -1315,7 +1284,7 @@ def render_sector_performance(sectors: list[dict]) -> None:
         # bar grows from center-left, red bars implicitly shown via color, not direction
         rows += f"""
         <div style="display:flex; align-items:center; justify-content:space-between; padding:9px 0; border-bottom:1px solid var(--mm-border);">
-            <span style="font-size:0.9rem; font-weight:600; width:200px;">{s['sector']}</span>
+            <span style="font-size:0.9rem; font-weight:600; width:min(200px, 38%);">{s['sector']}</span>
             <div style="flex:1; background:#f2f2f2; border-radius:6px; height:8px; margin:0 14px; overflow:hidden;">
                 <div style="width:{width_pct:.0f}%; background:{color}; height:100%; border-radius:6px;"></div>
             </div>
@@ -1332,7 +1301,7 @@ def _mover_row(ticker: str, name: str, price: float, pct: float) -> str:
     <div style="display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--mm-border);">
         <div>
             <span style="font-weight:700; font-family:'IBM Plex Mono', monospace; font-size:0.85rem;">{ticker}</span>
-            <span style="color:var(--mm-text-secondary); font-size:0.82rem; margin-left:8px;">{name}</span>
+            <span style="color:var(--mm-text-secondary); font-size:0.82rem; margin-left:8px;">{esc(name)}</span>
         </div>
         <div style="text-align:right;">
             <span style="font-weight:600; font-size:0.9rem;">{format_currency(price)}</span>
@@ -1344,6 +1313,7 @@ def _mover_row(ticker: str, name: str, price: float, pct: float) -> str:
 
 def render_movers(movers: dict) -> None:
     render_section_title("Market Movers")
+    st.caption("Among 50 large, widely held companies, not the whole market.")
     tab1, tab2, tab3 = st.tabs(["Biggest Gainers", "Biggest Losers", "Most Active"])
 
     with tab1:
@@ -1373,8 +1343,8 @@ def render_company_header(info: dict, ticker: str, price: float | None, pct_chan
         <div class="mm-card">
             <div class="mm-header-row">
                 <div>
-                    <span class="mm-company-name">{name}</span>
-                    <span class="mm-ticker-tag">{ticker.upper()}</span>
+                    <span class="mm-company-name">{esc(name)}</span>
+                    <span class="mm-ticker-tag">{esc(ticker.upper())}</span>
                 </div>
                 <div>
                     <span class="mm-price">{format_currency(price)}</span>
@@ -1383,14 +1353,15 @@ def render_company_header(info: dict, ticker: str, price: float | None, pct_chan
                     </span>
                 </div>
             </div>
-            <div class="mm-meta-row">{exchange} &nbsp;·&nbsp; {sector} &nbsp;·&nbsp; {industry}</div>
+            <div class="mm-meta-row">{esc(exchange)} &nbsp;·&nbsp; {esc(sector)} &nbsp;·&nbsp; {esc(industry)}</div>
         </div>
         """), unsafe_allow_html=True)
 
 
 def render_company_facts(info: dict) -> None:
     facts = {
-        "CEO": safe_get(info, "companyOfficers", [{}])[0].get("name", "—") if info.get("companyOfficers") else "—",
+        "CEO": next((o.get("name", "—") for o in info.get("companyOfficers") or []
+                     if re.search(r"\bCEO\b|Chief Executive", o.get("title") or "")), "—"),
         "Employees": f"{info.get('fullTimeEmployees'):,}" if info.get("fullTimeEmployees") else "—",
         "Country": safe_get(info, "country", "—"),
         "Website": safe_get(info, "website", "—"),
@@ -1400,7 +1371,7 @@ def render_company_facts(info: dict) -> None:
         with col:
             st.markdown(_html(f"""<div class="mm-metric-card">
                     <div class="mm-metric-label">{label}</div>
-                    <div class="mm-metric-value" style="font-size:0.95rem; word-break:break-word;">{value}</div>
+                    <div class="mm-metric-value" style="font-size:0.95rem; word-break:break-word;">{esc(value)}</div>
                 </div>"""), unsafe_allow_html=True)
 
 
@@ -1470,8 +1441,18 @@ def render_section_title(title: str) -> None:
 
 
 def render_executive_summary(summary_text: str) -> None:
-    render_section_title("Executive Summary")
-    st.markdown(_html(f"<div class='mm-card'>{summary_text}</div>"), unsafe_allow_html=True)
+    render_section_title("Summary")
+    st.markdown(_html(f"<div class='mm-card'>{esc(summary_text)}</div>"), unsafe_allow_html=True)
+
+
+def render_ai_summary(text: str) -> None:
+    st.markdown(_html(f"""
+        <div class="mm-card">
+            {esc(text)}
+            <div class="mm-note">Written by an AI model from the data on this page. Every number was
+            checked against that data, but the wording can still be wrong.</div>
+        </div>
+        """), unsafe_allow_html=True)
 
 
 # ----------------------------------------------------------------------
@@ -1516,7 +1497,7 @@ def render_price_chart(hist_df, range_label: str) -> None:
     cols = st.columns(len(ranges))
     for c, r in zip(cols, ranges):
         with c:
-            if st.button(r, key=f"range_{r}", use_container_width=True,
+            if st.button(r, key=f"range_{r}", width="stretch",
                          type="primary" if r == range_label else "secondary"):
                 st.session_state["price_range"] = r
                 st.rerun()
@@ -1558,7 +1539,7 @@ def render_price_chart(hist_df, range_label: str) -> None:
         hovermode="x unified",
         showlegend=False,
     )
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
 def _hex_to_rgba(hex_color: str, alpha: float) -> str:
@@ -1583,9 +1564,9 @@ def render_news_section(news_items: list[dict]) -> None:
         color = sentiment_color(item["sentiment"])
         rows += f"""
         <div class="mm-news-item">
-            <a class="mm-news-headline" href="{item['link']}" target="_blank">{item['headline']}</a>
+            <a class="mm-news-headline" href="{safe_link(item['link'])}" target="_blank" rel="noopener">{esc(item['headline'])}</a>
             <span class="mm-sentiment-badge" style="background:{color}1a; color:{color};">{item['sentiment']}</span>
-            <div class="mm-news-meta">{item['source']} · {item['date']}</div>
+            <div class="mm-news-meta">{esc(item['source'])} · {esc(item['date'])}</div>
         </div>
         """
     st.markdown(_html(f"<div class='mm-card'>{rows}</div>"), unsafe_allow_html=True)
@@ -1595,18 +1576,35 @@ def render_news_section(news_items: list[dict]) -> None:
 # AI rating
 # ----------------------------------------------------------------------
 
-def render_ai_rating(rating: str, confidence: float) -> None:
-    render_section_title("AI Rating")
-    colors = {
-        "BUY": ("#1a8a4a", "#eafaf0"),
-        "HOLD": ("#b8860b", "#fdf6e3"),
-        "SELL": ("#c0392b", "#fdecea"),
-    }
-    fg, bg = colors.get(rating, ("#6b7280", "#f2f2f2"))
+def render_score(result: dict) -> None:
+    render_section_title("MarketMind Score")
+    if result["score"] is None:
+        st.markdown(_html(
+            "<div class='mm-card'>There isn't enough company data to score this one. "
+            "That's normal for funds and indexes.</div>"
+        ), unsafe_allow_html=True)
+        return
+
+    fg, bg = {
+        "Strong": ("#1a8a4a", "#eafaf0"),
+        "Mixed": ("#80600a", "#fdf6e3"),
+        "Weak": ("#c0392b", "#fdecea"),
+    }[result["label"]]
+    parts = "".join(
+        f"<div class='mm-score-part'><span>{part['name']}</span><span>{esc(part['detail'])}</span>"
+        f"<b style='color:{pct_change_color(part['points'] or None)}'>{part['points']:+d}</b></div>"
+        for part in result["parts"]
+    )
     st.markdown(_html(f"""
-        <div class="mm-card" style="text-align:center;">
-            <span class="mm-rating-badge" style="color:{fg}; background:{bg};">{rating}</span>
-            <div class="mm-confidence">Confidence: <strong>{confidence:.0f}%</strong></div>
+        <div class="mm-card">
+            <div style="text-align:center; margin-bottom:14px;">
+                <span class="mm-rating-badge" style="color:{fg}; background:{bg};">{result['label']}</span>
+                <div class="mm-confidence"><strong>{result['score']}</strong> out of 100</div>
+            </div>
+            <div class="mm-score-part"><span>Starting point</span><span></span><b>50</b></div>
+            {parts}
+            <div class="mm-note">The score describes the company's current numbers. It hasn't been tested
+            as a way to predict returns, and it isn't advice to buy or sell.</div>
         </div>
         """), unsafe_allow_html=True)
 
@@ -1622,7 +1620,7 @@ def render_financial_health(ratings: dict[str, float]) -> None:
         rows += f"""
         <div class="mm-stars-row">
             <span>{label}</span>
-            <span class="mm-stars">{render_stars(score)}</span>
+            <span class="mm-stars">{render_stars(score) if score is not None else "No data"}</span>
         </div>
         """
     st.markdown(_html(f"<div class='mm-card'>{rows}</div>"), unsafe_allow_html=True)
@@ -1632,23 +1630,22 @@ def render_financial_health(ratings: dict[str, float]) -> None:
 # Investment thesis
 # ----------------------------------------------------------------------
 
-def render_investment_thesis(bull: list[str], bear: list[str], catalysts: list[str], risks: list[str]) -> None:
-    render_section_title("Investment Thesis")
+def render_investment_thesis(bull: list[str], bear: list[str], watch: list[str]) -> None:
+    render_section_title("Bull and Bear Points")
 
-    def col_html(title: str, items: list[str]) -> str:
-        lis = "".join(f"<li>{i}</li>" for i in items)
-        return f"""<div class="mm-thesis-col">
-            <div class="mm-thesis-title">{title}</div>
-            <ul class="mm-thesis-list">{lis}</ul>
-        </div>"""
+    def card(title: str, items: list[str], empty: str) -> None:
+        body = "".join(f"<li>{esc(i)}</li>" for i in items)
+        body = f"<ul class='mm-thesis-list'>{body}</ul>" if items else f"<div class='mm-note'>{empty}</div>"
+        st.markdown(_html(f"<div class='mm-card'><div class='mm-thesis-title'>{title}</div>{body}</div>"),
+                    unsafe_allow_html=True)
 
     c1, c2 = st.columns(2)
     with c1:
-        st.markdown(_html(f"<div class='mm-card'>{col_html('Bull Case', bull)}</div>"), unsafe_allow_html=True)
-        st.markdown(_html(f"<div class='mm-card'>{col_html('Catalysts', catalysts)}</div>"), unsafe_allow_html=True)
+        card("Bull Case", bull, "None of the checks found a clear strength.")
     with c2:
-        st.markdown(_html(f"<div class='mm-card'>{col_html('Bear Case', bear)}</div>"), unsafe_allow_html=True)
-        st.markdown(_html(f"<div class='mm-card'>{col_html('Risks', risks)}</div>"), unsafe_allow_html=True)
+        card("Bear Case", bear, "None of the checks found a clear weakness.")
+    if watch:
+        card("What to Watch", watch, "")
 
 
 # ----------------------------------------------------------------------
@@ -1664,7 +1661,7 @@ def render_competitor_table(rows: list[dict]) -> None:
     import pandas as pd
     df = pd.DataFrame(rows)
     with st.container(border=True):
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
 
 
 # ----------------------------------------------------------------------
@@ -1690,14 +1687,15 @@ def render_explore_page(categories: dict[str, list[dict]]) -> None:
                         st.markdown(_html(f"""
                             <div class="mm-metric-card" style="margin-bottom:10px;">
                                 <span style="font-weight:700; font-family:'IBM Plex Mono', monospace;">{row['ticker']}</span>
-                                <span style="color:var(--mm-text-secondary); margin-left:6px; font-size:0.82rem;">{row['name']}</span>
+                                <span style="color:var(--mm-text-secondary); margin-left:6px; font-size:0.82rem;">{esc(row['name'])}</span>
                                 <div style="margin-top:6px;">
                                     <span style="font-weight:600;">{format_currency(row['price'])}</span>
                                     <span style="color:{color}; font-weight:700; margin-left:8px;">{arrow} {format_percent(row['pct_change'])}</span>
                                 </div>
                             </div>
                             """), unsafe_allow_html=True)
-                        if st.button("View", key=f"explore_view_{name}_{row['ticker']}", use_container_width=True):
+                        if st.button("View", key=f"explore_view_{name}_{row['ticker']}", width="stretch"):
+                            st.session_state["experience"] = "research"  # company pages live there
                             st.session_state["ticker"] = row["ticker"]
                             st.session_state["page"] = "company"
                             st.session_state["price_range"] = "1Y"
@@ -1708,16 +1706,20 @@ def render_explore_page(categories: dict[str, list[dict]]) -> None:
 # Portfolio analyzer
 # ----------------------------------------------------------------------
 
-def render_portfolio_summary(total_value: float, scores: dict) -> None:
+def render_portfolio_summary(total_value: float, scores: dict, label: str = "Total Value") -> None:
     render_section_title("Portfolio Summary")
     cards = [
-        ("Total Value", format_currency(total_value)),
-        ("Diversification Score", f"{scores['diversification']}/100"),
-        ("Concentration Score", f"{scores['concentration']}/100"),
-        ("Risk Score", f"{scores['risk']}/100"),
+        (label, format_currency(total_value)),
+        ("Diversification", f"{scores['diversification']}/100"),
+        ("Largest Position", f"{scores['concentration']}%"),
+        ("Market Sensitivity", f"{scores['risk']}/100"),
     ]
     html = "<div class='mm-metric-grid'>" + "".join(metric_card(l, v) for l, v in cards) + "</div>"
     st.markdown(_html(html), unsafe_allow_html=True)
+
+
+def render_portfolio_help() -> None:
+    st.caption("Market sensitivity is based on beta: 50 has moved with the market, and higher has swung more.")
 
 
 def render_sector_allocation_chart(rows: list[dict]) -> None:
@@ -1744,7 +1746,7 @@ def render_sector_allocation_chart(rows: list[dict]) -> None:
         showlegend=True, legend=dict(orientation="h", yanchor="bottom", y=-0.25),
         font=dict(family="Inter", size=12),
     )
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
 def render_largest_holdings(rows: list[dict], total_value: float) -> None:
@@ -1757,7 +1759,7 @@ def render_largest_holdings(rows: list[dict], total_value: float) -> None:
         <div style="display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--mm-border);">
             <div>
                 <span style="font-weight:700; font-family:'IBM Plex Mono', monospace;">{r['ticker']}</span>
-                <span style="color:var(--mm-text-secondary); margin-left:8px; font-size:0.85rem;">{r['name']}</span>
+                <span style="color:var(--mm-text-secondary); margin-left:8px; font-size:0.85rem;">{esc(r['name'])}</span>
             </div>
             <div style="text-align:right;">
                 <span style="font-weight:600;">{format_currency(r['market_value'])}</span>
@@ -1770,7 +1772,7 @@ def render_largest_holdings(rows: list[dict], total_value: float) -> None:
 
 def render_portfolio_insights(insights: list[str]) -> None:
     render_section_title("Portfolio Insights")
-    lis = "".join(f"<li>{i}</li>" for i in insights)
+    lis = "".join(f"<li>{esc(i)}</li>" for i in insights)
     st.markdown(_html(f"<div class='mm-card'><ul class='mm-thesis-list'>{lis}</ul></div>"), unsafe_allow_html=True)
 
 
@@ -1782,31 +1784,35 @@ def render_auth_page() -> None:
     import auth
 
     st.markdown(_html("""
-        <div class="mm-rainbow-border" style="max-width:520px; margin:0 auto;">
+        <div class="mm-rainbow-border" style="max-width:520px; margin:0 auto 16px auto;">
             <div class="mm-rainbow-border-inner" style="text-align:center;">
                 <div class="mm-logo" style="font-size:2rem;">MarketMind Learn</div>
-                <div class="mm-subtitle" style="margin-bottom:0;">Learn to invest with $5,000 in virtual cash</div>
+                <div class="mm-subtitle" style="margin-bottom:0;">Short lessons and $5,000 in virtual cash</div>
             </div>
         </div>
         """), unsafe_allow_html=True)
 
     _, mid, _ = st.columns([1, 2, 1])
     with mid:
-        tab_login, tab_signup, tab_forgot = st.tabs(["Log In", "Sign Up", "Forgot Password"])
+        if st.button("Start as a guest", key="guest_start", width="stretch", type="primary"):
+            auth.continue_as_guest()
+            st.rerun()
+        st.caption(
+            "Guest progress lasts until you refresh. An account lets you log back in, but this is a "
+            "demo server and accounts can reset. Don't reuse a password from another site."
+        )
 
+        tab_login, tab_signup = st.tabs(["Log In", "Sign Up"])
         with tab_login:
             with st.form("login_form"):
                 identifier = st.text_input("Username or email")
                 password = st.text_input("Password", type="password")
-                remember = st.checkbox("Remember me (this session)")
-                submitted = st.form_submit_button("Log In", use_container_width=True, type="primary")
+                submitted = st.form_submit_button("Log In", width="stretch")
             if submitted:
                 success, message = auth.log_in(identifier, password)
                 if success:
-                    st.success(message)
                     st.rerun()
-                else:
-                    st.error(message)
+                st.error(message)
 
         with tab_signup:
             with st.form("signup_form"):
@@ -1814,33 +1820,53 @@ def render_auth_page() -> None:
                 new_email = st.text_input("Email")
                 new_password = st.text_input("Password", type="password")
                 confirm_password = st.text_input("Confirm password", type="password")
-                submitted = st.form_submit_button("Create Account", use_container_width=True, type="primary")
+                submitted = st.form_submit_button("Create Account", width="stretch")
             if submitted:
                 if new_password != confirm_password:
                     st.error("Passwords don't match.")
                 else:
                     success, message = auth.sign_up(new_username, new_email, new_password)
                     if success:
-                        st.success(message + " Head to the Log In tab.")
-                    else:
-                        st.error(message)
-
-        with tab_forgot:
-            st.caption(
-                "This is a simplified local reset (no email is sent) — confirm your "
-                "username and email, then set a new password."
-            )
-            with st.form("forgot_form"):
-                r_username = st.text_input("Username")
-                r_email = st.text_input("Email")
-                r_new_password = st.text_input("New password", type="password")
-                submitted = st.form_submit_button("Reset Password", use_container_width=True)
-            if submitted:
-                success, message = auth.reset_password(r_username, r_email, r_new_password)
-                if success:
-                    st.success(message)
-                else:
+                        auth.log_in(new_username, new_password)
+                        st.rerun()
                     st.error(message)
+
+
+def render_badges(badges: list[dict]) -> None:
+    html = "".join(
+        f"<div class='mm-badge {'' if b['earned'] else 'mm-badge-locked'}'>"
+        f"<b><span class='mm-badge-icon'>{b['icon']}</span> {b['name']}</b>"
+        f"<span>{'Earned' if b['earned'] else b['how']}</span></div>"
+        for b in badges
+    )
+    st.markdown(_html(f"<div class='mm-badges'>{html}</div>"), unsafe_allow_html=True)
+
+
+def render_lessons(completed: set[str], on_complete) -> None:
+    """on_complete(lesson_id) saves progress, so this file never touches the database."""
+    done = sum(lesson["id"] in completed for lesson in LESSONS)
+    st.progress(done / len(LESSONS), text=f"{done} of {len(LESSONS)} lessons passed")
+
+    for number, lesson in enumerate(LESSONS, 1):
+        passed = lesson["id"] in completed
+        with st.expander(f"{'✅' if passed else number} {lesson['title']}"):
+            paragraphs = "".join(f"<p>{esc(p)}</p>" for p in lesson["body"])
+            st.markdown(_html(f"""
+                <div class="mm-lesson">{paragraphs}
+                    <div class="mm-lesson-example"><strong>Example.</strong> {esc(lesson['example'])}</div>
+                </div>
+                """), unsafe_allow_html=True)
+            with st.form(f"quiz_{lesson['id']}"):
+                # Streamlit reads $...$ in a label as math, so escape it.
+                choice = st.radio(lesson["question"].replace("$", "\\$"), lesson["options"], index=None)
+                submitted = st.form_submit_button("Check answer")
+            if submitted and choice is None:
+                st.warning("Pick an answer first.")
+            elif submitted and is_correct(lesson, choice):
+                on_complete(lesson["id"])
+                st.success(f"Correct. {lesson['why']}")
+            elif submitted:
+                st.error("Not quite. Look at the example again and have another go.")
 
 
 def render_disclaimer_gate() -> None:
@@ -1855,7 +1881,7 @@ def render_disclaimer_gate() -> None:
         """), unsafe_allow_html=True)
 
     accepted = st.checkbox("I understand this is a simulation and not financial advice.")
-    if st.button("Continue to Paper Trading", type="primary", disabled=not accepted):
+    if st.button("Continue", type="primary", disabled=not accepted):
         import auth
         import database as db
         user = auth.current_user()
@@ -1869,7 +1895,7 @@ def render_disclaimer_gate() -> None:
 # ----------------------------------------------------------------------
 
 def render_academy_header(username: str, cash_balance: float, total_value: float) -> None:
-    render_section_title(f"{username}'s Virtual Portfolio")
+    render_section_title("Your Virtual Portfolio" if username.startswith("guest_") else f"{username}'s Virtual Portfolio")
     cards = [
         ("Total Account Value", format_currency(total_value)),
         ("Cash Balance", format_currency(cash_balance)),
@@ -1889,10 +1915,10 @@ def render_trade_form() -> tuple[str, str, float, bool]:
         with c1:
             ticker = st.text_input("Ticker", placeholder="e.g. AAPL")
         with c2:
-            shares = st.number_input("Shares", min_value=0.0, step=1.0, format="%.2f")
+            shares = st.number_input("Shares", min_value=0.0, step=1.0)
         with c3:
             action = st.selectbox("Action", ["Buy", "Sell"])
-        submitted = st.form_submit_button("Submit Trade", use_container_width=True, type="primary")
+        submitted = st.form_submit_button("Submit Trade", width="stretch", type="primary")
     return action.upper(), ticker.strip().upper(), shares, submitted
 
 
@@ -1911,7 +1937,7 @@ def render_holdings_table(rows: list[dict]) -> None:
         <div style="display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--mm-border);">
             <div>
                 <span style="font-weight:700; font-family:'IBM Plex Mono', monospace;">{r['ticker']}</span>
-                <span style="color:var(--mm-text-secondary); margin-left:8px; font-size:0.85rem;">{r['shares']:g} sh @ avg {format_currency(r['avg_price'])}</span>
+                <span style="color:var(--mm-text-secondary); margin-left:8px; font-size:0.85rem;">{r['shares']:g} shares, average cost {format_currency(r['avg_price'])}{"" if r["price"] is not None else " (price unavailable, shown at cost)"}</span>
             </div>
             <div style="text-align:right;">
                 <span style="font-weight:600;">{format_currency(r['market_value'])}</span>
@@ -1938,4 +1964,4 @@ def render_trade_history(trades: list[dict]) -> None:
         "Realized P/L": t["realized_pl"] if t["realized_pl"] is not None else "—",
     } for t in trades])
     with st.container(border=True):
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)

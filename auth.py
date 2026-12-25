@@ -1,23 +1,17 @@
 """
 auth.py
-Signup / login / logout / password reset, built on top of database.py.
+Signup, login and guest access, built on database.py.
 
-Honesty notes on scope, so nothing here is mistaken for more than it is:
-
-- Password hashing is real (bcrypt) — this part is production-grade.
-- "Remember Me" here only keeps you logged in within the current browser
-  tab's session (Streamlit's session_state). True persistence across
-  browser restarts needs a signed cookie (e.g. the `extra-streamlit-
-  components` package) — that's a small, well-scoped addition once you're
-  ready for it, flagged again below at REMEMBER_ME_TODO.
-- "Forgot Password" here is a simplified local flow (confirm username +
-  email match, then set a new password) since there's no email-sending
-  service wired up. A real implementation needs an email provider (e.g.
-  SendGrid) and a publicly reachable app to receive the reset link.
+- Passwords are hashed with bcrypt.
+- A login lasts for the current browser session.
+- There is no password reset. The old one only checked a username and email,
+  so anyone who knew both could take over an account. A safe reset needs to
+  send a link by email, and this app has no email service.
 """
 
 from __future__ import annotations
 import re
+import secrets
 import bcrypt
 import streamlit as st
 
@@ -45,10 +39,14 @@ def sign_up(username: str, email: str, password: str) -> tuple[bool, str]:
 
     if not USERNAME_RE.match(username):
         return False, "Username must be 3-20 characters: letters, numbers, or underscores only."
+    if username.lower().startswith("guest_"):
+        return False, "Usernames can't start with guest_."
     if not EMAIL_RE.match(email):
         return False, "Please enter a valid email address."
     if len(password) < 8:
         return False, "Password must be at least 8 characters."
+    if len(password.encode("utf-8")) > 72:
+        return False, "Password is too long. bcrypt accepts up to 72 bytes."
 
     if db.get_user_by_username(username):
         return False, "That username is already taken."
@@ -61,6 +59,21 @@ def sign_up(username: str, email: str, password: str) -> tuple[bool, str]:
     return True, "Account created! You can log in now."
 
 
+def _start_session(user: dict) -> None:
+    st.session_state["auth_user"] = {
+        "id": user["id"],
+        "username": user["username"],
+        "disclaimer_accepted": bool(user["disclaimer_accepted"]),
+    }
+
+
+def continue_as_guest() -> None:
+    """Create a throwaway account so visitors can try Learn without signing up.
+    "!" is not a valid bcrypt hash, so nobody can log in to it later."""
+    name = f"guest_{secrets.token_hex(5)}"
+    _start_session(db.create_user(name, f"{name}@guest.invalid", "!"))
+
+
 def log_in(username_or_email: str, password: str) -> tuple[bool, str]:
     identifier = username_or_email.strip()
     user = db.get_user_by_username(identifier) or db.get_user_by_email(identifier.lower())
@@ -68,15 +81,7 @@ def log_in(username_or_email: str, password: str) -> tuple[bool, str]:
     if user is None or not _verify_password(password, user["password_hash"]):
         return False, "Incorrect username/email or password."
 
-    # REMEMBER_ME_TODO: swap this for a signed cookie (extra-streamlit-components)
-    # to survive browser restarts. For now this persists for the current
-    # browser tab/session only.
-    st.session_state["auth_user"] = {
-        "id": user["id"],
-        "username": user["username"],
-        "email": user["email"],
-        "disclaimer_accepted": bool(user["disclaimer_accepted"]),
-    }
+    _start_session(user)
     return True, f"Welcome back, {user['username']}!"
 
 
@@ -86,24 +91,3 @@ def log_out() -> None:
 
 def current_user() -> dict | None:
     return st.session_state.get("auth_user")
-
-
-def is_logged_in() -> bool:
-    return current_user() is not None
-
-
-def reset_password(username: str, email: str, new_password: str) -> tuple[bool, str]:
-    """
-    Simplified local password reset — confirms the username and email match
-    an existing account, then sets a new password directly. This is NOT a
-    substitute for a real email-verified reset flow; it's a reasonable
-    stand-in for a local/personal app with no email service behind it.
-    """
-    user = db.get_user_by_username(username.strip())
-    if user is None or user["email"].lower() != email.strip().lower():
-        return False, "We couldn't find an account matching that username and email."
-    if len(new_password) < 8:
-        return False, "Password must be at least 8 characters."
-
-    db.update_password(user["id"], _hash_password(new_password))
-    return True, "Password updated. You can log in with your new password now."

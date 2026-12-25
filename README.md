@@ -1,73 +1,71 @@
-# MarketMind
+# MarketMind AI
 
-AI-powered equity research platform. Not a trading platform — a fast way to
-understand a publicly traded company using live data, structured analysis,
-and (soon) LLM-generated reasoning.
+Company research that shows its work, plus lessons and paper trading for people new to investing.
 
-## Stack
-Python · Streamlit · Plotly · yfinance · Pandas · Feedparser · VADER Sentiment
-Future: EasyOCR (portfolio screenshots), Groq / OpenAI / Anthropic (report generation)
+**Live app:** https://mmai-research.streamlit.app (free hosting, so the first load can take a minute)
 
-## Project structure
-```
-marketmind-ai-v2/
-  app.py          # routing + orchestration only
-  components.py   # all UI rendering (cards, charts, sections) + CSS theme
-  data.py         # yfinance / news / sentiment — cached, no UI code
-  ai.py           # rule-based placeholders, shaped like future LLM calls
-  utils.py        # pure formatting helpers, no Streamlit/yfinance imports
-  requirements.txt
-  .streamlit/config.toml
-```
+For education only, not financial advice.
 
-The layers only talk in one direction: `app.py → components.py → (data.py, ai.py) → utils.py`.
-Nothing reaches back up. This is what makes it survive growing to 20k+ lines
-without turning into spaghetti — you can rewrite `ai.py` entirely to call
-Groq and nothing else in the app needs to change.
+## What it does
 
-## Run locally
+- **Research:** key numbers, a price chart, headline sentiment, peer comparison, and a 0-100 score that lists every point it added or took away.
+- **Learn:** six short lessons with quizzes and badges, and $5,000 of virtual cash to trade at real market prices. Guests can start without an account.
+- **Explore:** stocks and ETFs grouped by theme, plus the day's biggest moves among 50 large companies.
+
+## Is there AI in it?
+
+Partly. The score, bull and bear points and lessons are ordinary Python rules in `ai.py` and `lessons.py`. Headline sentiment uses VADER, which scores words.
+
+An optional button asks a language model (through Groq) to explain a company. The model sees only the facts on the page, and its answer is discarded if it contains a number that isn't in those facts. This catches invented numbers, not every wrong sentence. Without a `GROQ_API_KEY`, the button is hidden.
+
+## Run it
+
 ```bash
-python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
+git clone https://github.com/n1kkycodez/marketmind-aiFV.git
+cd marketmind-aiFV
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## What's real vs. stubbed right now
+To turn on AI summaries, create `.streamlit/secrets.toml`, which Git ignores:
 
-**Live / working:**
-- Home search → company lookup via yfinance
-- Company header, key facts, financial snapshot metrics
-- Interactive price chart (1D / 1M / 6M / 1Y / 5Y)
-- News feed with VADER sentiment scoring
-- Competitor comparison table (edit `PEER_MAP` in `app.py` to add tickers)
-- Financial health star ratings (rule-based)
+```toml
+GROQ_API_KEY = "your key"
+```
 
-**Stubbed, ready for you to wire up:**
-- **Executive Summary** — currently template-assembled from yfinance's
-  `longBusinessSummary`. Swap the body of `generate_executive_summary()`
-  in `ai.py` for a Groq call.
-- **AI Rating** — currently a weighted heuristic on P/E, revenue growth,
-  margins, and analyst recommendation. Swap `generate_ai_rating()`.
-- **Investment Thesis** — currently templated bull/bear/catalysts/risks.
-  Swap `generate_investment_thesis()`.
-- **Portfolio Analyzer** (screenshot → holdings via EasyOCR) — not yet built.
-- **PDF Report Generator** — not yet built.
+## Test it
 
-## Next steps (suggested order)
-1. Wire a Groq API key into `ai.py` (see the docstring at the top of the
-   file for the exact call shape) and swap the three functions above.
-2. Build `portfolio.py`: EasyOCR extraction → ticker/share-count parsing →
-   allocation + diversification scoring, following the same
-   data-layer-returns-plain-dicts pattern as `data.py`.
-3. Build `report.py` using `reportlab` or `weasyprint` to render a PDF from
-   the same data structures already powering the on-screen sections.
-4. Add `st.secrets` for API keys before deploying (never commit keys).
+```bash
+pip install pytest
+python -m pytest
+```
 
-## Design notes
-The CSS in `components.py` intentionally avoids Streamlit's default chrome
-(hides the hamburger menu, footer, restyles inputs into pills) to get closer
-to an Apple / Perplexity / Linear feel: generous whitespace, 16px card
-radius, a single neutral palette with red/green reserved only for price and
-sentiment signals. If you want to push the aesthetic further, the CSS block
-at the top of `inject_custom_css()` is the only place you need to touch.
+The same tests run on GitHub after every push. They use fake market data, so they don't check that Yahoo Finance or Groq is up.
+
+## How it fits together
+
+| File | Job |
+|---|---|
+| `app.py` | Decides which page to show |
+| `components.py` | Draws everything on screen |
+| `data.py` | Gets prices and news, and caches them |
+| `ai.py` | Score, summary and bull/bear rules |
+| `llm.py` | Optional AI summary and its number check |
+| `lessons.py` | Lessons, quizzes and badge rules |
+| `trading.py`, `database.py` | Paper trades, stored in SQLite |
+| `auth.py` | Accounts and guest access |
+
+## Limitations
+
+- Prices come from Yahoo Finance through `yfinance`, an unofficial library. They can be delayed or temporarily unavailable.
+- The score's weights are my judgment. They haven't been tested against later returns.
+- Streamlit's free hosting can wipe the SQLite file on a restart, so accounts can reset.
+- Watchlists and portfolios clear when you refresh the page.
+- There is no password reset, because a safe one needs an email service. Login attempts aren't rate-limited.
+- Trades use the latest available price, even when the market is closed.
+
+## AI assistance
+
+I built the first versions and used AI coding tools, including Claude, along the way. Claude wrote most of the v3.1 update: the fixes, tests, lessons and AI summary check.

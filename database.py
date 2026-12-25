@@ -2,11 +2,8 @@
 database.py
 Persistent storage for MarketMind Academy (paper trading). SQLite via the
 Python standard library — no server to run, one file (academy.db) that
-lives next to app.py and survives restarts.
-
-This is deliberately a separate database from the main app's watchlist.json
-/ portfolio.json, per the Academy branch being isolated from the main
-research app. Nothing here is imported by the main branch's code paths.
+lives next to app.py. On Streamlit Community Cloud that file can be wiped when the
+app restarts, so the site tells people their account may reset.
 
 Scaling note: SQLite is genuinely fine for a single-server app with a
 modest number of concurrent users. If Academy grows into a real hosted
@@ -16,12 +13,14 @@ swap wouldn't require touching any calling code, just this file's guts.
 """
 
 from __future__ import annotations
+import os
 import sqlite3
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-DB_PATH = Path(__file__).parent / "academy.db"
+# Tests point this at a temporary file.
+DB_PATH = Path(os.environ.get("MARKETMIND_DB", Path(__file__).parent / "academy.db"))
 
 STARTING_CASH = 5000.00
 
@@ -34,6 +33,9 @@ def get_conn():
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -72,18 +74,11 @@ def init_db() -> None:
                 timestamp TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS academy_watchlist (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+            CREATE TABLE IF NOT EXISTS lesson_progress (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                ticker TEXT NOT NULL,
-                UNIQUE(user_id, ticker)
-            );
-
-            CREATE TABLE IF NOT EXISTS portfolio_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                total_value REAL NOT NULL,
-                recorded_at TEXT NOT NULL
+                lesson_id TEXT NOT NULL,
+                completed_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, lesson_id)
             );
         """)
 
@@ -129,19 +124,9 @@ def get_user_by_id(user_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def update_password(user_id: int, new_password_hash: str) -> None:
-    with get_conn() as conn:
-        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
-
-
 def accept_disclaimer(user_id: int) -> None:
     with get_conn() as conn:
         conn.execute("UPDATE users SET disclaimer_accepted = 1 WHERE id = ?", (user_id,))
-
-
-def update_cash_balance(user_id: int, new_balance: float) -> None:
-    with get_conn() as conn:
-        conn.execute("UPDATE users SET cash_balance = ? WHERE id = ?", (new_balance, user_id))
 
 
 # ----------------------------------------------------------------------
@@ -154,39 +139,70 @@ def get_holdings(user_id: int) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-def get_holding(user_id: int, ticker: str) -> dict | None:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM holdings WHERE user_id = ? AND ticker = ?", (user_id, ticker)
-        ).fetchone()
-        return dict(row) if row else None
-
-
-def upsert_holding(user_id: int, ticker: str, shares: float, avg_price: float) -> None:
-    with get_conn() as conn:
-        conn.execute("""
-            INSERT INTO holdings (user_id, ticker, shares, avg_price)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(user_id, ticker) DO UPDATE SET shares = ?, avg_price = ?
-        """, (user_id, ticker, shares, avg_price, shares, avg_price))
-
-
-def delete_holding(user_id: int, ticker: str) -> None:
-    with get_conn() as conn:
-        conn.execute("DELETE FROM holdings WHERE user_id = ? AND ticker = ?", (user_id, ticker))
-
-
 # ----------------------------------------------------------------------
 # Trades
 # ----------------------------------------------------------------------
 
-def record_trade(user_id: int, ticker: str, action: str, shares: float, price: float, realized_pl: float | None = None) -> None:
+class TradeError(Exception):
+    """A trade the account can't make. The message is shown to the user."""
+
+
+def execute_trade(user_id: int, ticker: str, action: str, shares: float, price: float) -> float | None:
+    """
+    Move the cash, change the holding and log the trade in one transaction.
+
+    These used to be three separate commits. A crash between them could take
+    the cash without adding the shares, and two quick clicks could spend the
+    same cash twice. BEGIN IMMEDIATE locks the database before the balance is
+    read, so a second trade has to wait for the first.
+
+    Returns the realized profit or loss for a sale, None for a purchase.
+    """
+    amount = round(shares * price, 2)
+    if amount < 0.01:
+        raise TradeError("That trade is worth less than one cent.")
+
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cash = conn.execute("SELECT cash_balance FROM users WHERE id = ?", (user_id,)).fetchone()["cash_balance"]
+        held = conn.execute(
+            "SELECT shares, avg_price FROM holdings WHERE user_id = ? AND ticker = ?", (user_id, ticker)
+        ).fetchone()
+        realized = None
+
+        if action == "BUY":
+            if amount > cash:
+                raise TradeError(f"Not enough cash. This trade costs {amount:,.2f}, you have {cash:,.2f}.")
+            old_shares, old_avg = (held["shares"], held["avg_price"]) if held else (0, 0)
+            total = round(old_shares + shares, 6)
+            # Weighted-average cost: what you paid in total / shares you own.
+            average = (old_shares * old_avg + shares * price) / total
+            conn.execute("""
+                INSERT INTO holdings (user_id, ticker, shares, avg_price) VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, ticker) DO UPDATE SET shares = excluded.shares, avg_price = excluded.avg_price
+            """, (user_id, ticker, total, average))
+            cash -= amount
+        elif action == "SELL":
+            owned = held["shares"] if held else 0
+            if shares > owned:
+                raise TradeError(f"You only hold {owned:g} shares of {ticker}.")
+            realized = round((price - held["avg_price"]) * shares, 2)
+            left = round(owned - shares, 6)
+            if left > 0:
+                conn.execute("UPDATE holdings SET shares = ? WHERE user_id = ? AND ticker = ?", (left, user_id, ticker))
+            else:
+                conn.execute("DELETE FROM holdings WHERE user_id = ? AND ticker = ?", (user_id, ticker))
+            cash += amount
+        else:
+            raise ValueError(f"Unknown action: {action}")
+
+        conn.execute("UPDATE users SET cash_balance = ? WHERE id = ?", (round(cash, 2), user_id))
         conn.execute(
             "INSERT INTO trades (user_id, ticker, action, shares, price, realized_pl, timestamp) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, ticker, action, shares, price, realized_pl, _now()),
+            (user_id, ticker, action, shares, price, realized, _now()),
         )
+    return realized
 
 
 def get_trade_history(user_id: int) -> list[dict]:
@@ -198,48 +214,18 @@ def get_trade_history(user_id: int) -> list[dict]:
 
 
 # ----------------------------------------------------------------------
-# Academy watchlist
+# Lessons
 # ----------------------------------------------------------------------
 
-def get_academy_watchlist(user_id: int) -> list[str]:
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT ticker FROM academy_watchlist WHERE user_id = ?", (user_id,)
-        ).fetchall()
-        return [r["ticker"] for r in rows]
-
-
-def add_academy_watchlist(user_id: int, ticker: str) -> None:
+def complete_lesson(user_id: int, lesson_id: str) -> None:
     with get_conn() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO academy_watchlist (user_id, ticker) VALUES (?, ?)",
-            (user_id, ticker.upper()),
+            "INSERT OR IGNORE INTO lesson_progress (user_id, lesson_id, completed_at) VALUES (?, ?, ?)",
+            (user_id, lesson_id, _now()),
         )
 
 
-def remove_academy_watchlist(user_id: int, ticker: str) -> None:
+def get_completed_lessons(user_id: int) -> set[str]:
     with get_conn() as conn:
-        conn.execute(
-            "DELETE FROM academy_watchlist WHERE user_id = ? AND ticker = ?",
-            (user_id, ticker.upper()),
-        )
-
-
-# ----------------------------------------------------------------------
-# Portfolio value history (for a "performance over time" chart later)
-# ----------------------------------------------------------------------
-
-def record_portfolio_value(user_id: int, total_value: float) -> None:
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO portfolio_history (user_id, total_value, recorded_at) VALUES (?, ?, ?)",
-            (user_id, total_value, _now()),
-        )
-
-
-def get_portfolio_history(user_id: int) -> list[dict]:
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM portfolio_history WHERE user_id = ? ORDER BY recorded_at ASC", (user_id,)
-        ).fetchall()
-        return [dict(r) for r in rows]
+        rows = conn.execute("SELECT lesson_id FROM lesson_progress WHERE user_id = ?", (user_id,)).fetchall()
+        return {r["lesson_id"] for r in rows}

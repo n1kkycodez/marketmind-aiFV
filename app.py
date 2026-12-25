@@ -9,16 +9,16 @@ import pandas as pd
 
 from components import (
     inject_custom_css, render_home_hero, render_company_header,
-    render_company_facts, render_executive_summary, render_financial_snapshot,
-    render_price_chart, render_news_section, render_ai_rating,
+    render_company_facts, render_executive_summary, render_ai_summary, render_financial_snapshot,
+    render_price_chart, render_news_section, render_score,
     render_financial_health, render_investment_thesis, render_competitor_table,
     render_index_cards, render_sector_performance, render_movers, render_market_pulse,
     render_main_nav, render_watchlist_page, render_explore_page,
-    render_portfolio_summary, render_sector_allocation_chart,
+    render_portfolio_summary, render_portfolio_help, render_sector_allocation_chart,
     render_largest_holdings, render_portfolio_insights, render_section_title,
     render_auth_page, render_disclaimer_gate, render_academy_header,
     render_trade_form, render_holdings_table, render_trade_history,
-    render_experience_chooser, run_staged, StagedLoader,
+    render_badges, render_lessons, render_landing_page, run_staged, StagedLoader,
 )
 from data import (
     get_ticker_info, get_price_history, get_news, get_competitors_info,
@@ -26,20 +26,22 @@ from data import (
     get_market_indices, get_sector_performance, get_market_movers, get_market_pulse_news,
     load_watchlist, add_to_watchlist, remove_from_watchlist, get_watchlist_snapshot,
     EXPLORE_CATEGORIES, get_explore_category,
-    load_portfolio, save_portfolio, get_portfolio_snapshot, extract_tickers_from_image,
+    load_portfolio, save_portfolio, get_portfolio_snapshot,
 )
 from ai import (
-    generate_executive_summary, generate_ai_rating,
+    generate_executive_summary, generate_score, company_facts,
     generate_financial_health, generate_investment_thesis, generate_market_pulse,
     generate_portfolio_scores, generate_portfolio_insights,
 )
-from utils import format_market_cap, format_ratio
+from utils import clean_ticker, format_market_cap, format_percent, format_ratio
 
 import database as db
 import auth
+import lessons
+import llm
 import trading
 
-st.set_page_config(page_title="MarketMind AI — Research, Learn, Explore", page_icon="marketmind-favicon.png", layout="wide")
+st.set_page_config(page_title="MarketMind AI — Research, Learn, Explore", page_icon="📈", layout="wide")
 inject_custom_css()
 db.init_db()
 
@@ -57,11 +59,51 @@ if "auth_user" not in st.session_state:
 # Optional: known peer groups for the competitor table. Extend as needed.
 PEER_MAP = {
     "NVDA": ["AMD", "AVGO", "TSM"],
-    "AAPL": ["MSFT", "GOOGL", "SAMSUNG"],
+    "AAPL": ["MSFT", "GOOGL", "AMZN"],
     "TSLA": ["GM", "F", "RIVN"],
     "MSFT": ["AAPL", "GOOGL", "AMZN"],
     "AMD": ["NVDA", "INTC", "AVGO"],
+    "GOOGL": ["META", "MSFT", "AMZN"],
+    "AMZN": ["WMT", "MSFT", "GOOGL"],
+    "META": ["GOOGL", "PINS", "SNAP"],
+    "JPM": ["BAC", "WFC", "C"],
+    "KO": ["PEP", "KDP", "MNST"],
+    "NKE": ["LULU", "DECK", "ONON"],
+    "COST": ["WMT", "TGT", "BJ"],
 }
+
+
+AI_SUMMARIES_PER_VISIT = 10
+
+
+def groq_key() -> str | None:
+    try:
+        return st.secrets.get("GROQ_API_KEY")
+    except Exception:  # Streamlit raises when no secrets file exists
+        return None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def cached_ai_summary(facts: str, _api_key: str) -> str:
+    """Same facts, same summary, for a day. The underscore keeps the key out of the cache."""
+    return llm.write_summary(facts, _api_key)
+
+
+def render_ai_summary_button(ticker: str, info: dict) -> None:
+    key = groq_key()
+    if not key:
+        return
+    if st.button("Explain this company with AI", key="ai_summary"):
+        used = st.session_state.get("ai_summaries", 0)
+        if used >= AI_SUMMARIES_PER_VISIT:
+            st.info("You've reached this visit's limit for AI summaries. Everything else still works.")
+            return
+        st.session_state["ai_summaries"] = used + 1
+        try:
+            with st.spinner("Writing a summary and checking its numbers..."):
+                render_ai_summary(cached_ai_summary(company_facts(info), key))
+        except llm.SummaryError as error:
+            st.warning(f"{error} The summary above comes straight from the data.")
 
 
 def go_home():
@@ -80,7 +122,7 @@ def render_company_page(ticker: str):
 
     if info is None:
         loader.done()
-        st.error(f"Couldn't find data for **{ticker.upper()}**. Check the symbol and try again.")
+        st.error("Yahoo Finance didn't return a price for that. Search by ticker symbol, like AAPL for Apple. If the symbol is right, try again in a minute.")
         if st.button("← Back to search"):
             go_home()
             st.rerun()
@@ -99,16 +141,15 @@ def render_company_page(ticker: str):
     )
 
     loader.advance(85)
-    summary, ai_rating_result, health, thesis = loader.run_stage(
+    summary, score, health, thesis = loader.run_stage(
         "Compilation — Structuring the final research report...",
         lambda: (
             generate_executive_summary(info),
-            generate_ai_rating(info),
+            generate_score(info),
             generate_financial_health(info),
             generate_investment_thesis(info),
         ),
     )
-    rating, confidence = ai_rating_result
     loader.done()
 
     ticker_upper = ticker.upper()
@@ -117,14 +158,14 @@ def render_company_page(ticker: str):
     top_left, watch_col, back_col = st.columns([5, 2, 1])
     with watch_col:
         watch_label = "★ On Watchlist" if on_watchlist else "☆ Add to Watchlist"
-        if st.button(watch_label, use_container_width=True, key="watchlist_toggle"):
+        if st.button(watch_label, width="stretch", key="watchlist_toggle"):
             if on_watchlist:
                 remove_from_watchlist(ticker_upper)
             else:
                 add_to_watchlist(ticker_upper)
             st.rerun()
     with back_col:
-        if st.button("← New search", use_container_width=True):
+        if st.button("← New search", width="stretch"):
             go_home()
             st.rerun()
 
@@ -135,6 +176,7 @@ def render_company_page(ticker: str):
     render_company_facts(info)
 
     render_executive_summary(summary)
+    render_ai_summary_button(ticker_upper, info)
 
     render_financial_snapshot(info, price, pct_change)
 
@@ -142,11 +184,11 @@ def render_company_page(ticker: str):
 
     render_news_section(news)
 
-    render_ai_rating(rating, confidence)
+    render_score(score)
 
     render_financial_health(health)
 
-    render_investment_thesis(thesis["bull"], thesis["bear"], thesis["catalysts"], thesis["risks"])
+    render_investment_thesis(thesis["bull"], thesis["bear"], thesis["watch"])
 
     peers = PEER_MAP.get(ticker_upper)
     if peers:
@@ -157,10 +199,10 @@ def render_company_page(ticker: str):
             rows.append({
                 "Ticker": entry["ticker"],
                 "Market Cap": format_market_cap(pi.get("marketCap")),
-                "Revenue Growth": f"{(pi.get('revenueGrowth') or 0) * 100:.1f}%",
-                "Profit Margin": f"{(pi.get('profitMargins') or 0) * 100:.1f}%",
+                "Revenue Growth": format_percent(pi.get("revenueGrowth"), 1),
+                "Profit Margin": format_percent(pi.get("profitMargins"), 1),
                 "P/E": format_ratio(pi.get("trailingPE")),
-                "AI Rating": generate_ai_rating(pi)[0],
+                "Score": generate_score(pi)["label"],
             })
         render_competitor_table(rows)
 
@@ -168,7 +210,7 @@ def render_company_page(ticker: str):
 def render_home_page():
     query = render_home_hero()
     if query:
-        st.session_state["ticker"] = query.upper()
+        st.session_state["ticker"] = clean_ticker(query) or query.upper()
         st.session_state["page"] = "company"
         st.session_state["price_range"] = "1Y"
         st.rerun()
@@ -210,61 +252,38 @@ def render_explore():
 
 def render_portfolio():
     render_section_title("Portfolio Analyzer")
-    st.markdown(
-        "<div class='mm-card'>Upload a screenshot from Robinhood, Schwab, Fidelity, or Webull to help "
-        "spot your tickers, or just add rows manually below. Either way, review every row before "
-        "calculating — OCR is a starting point, not a source of truth.</div>",
-        unsafe_allow_html=True,
-    )
+    st.caption("Add your tickers and share counts, then save. The list stays in this browser session and isn't stored.")
 
     holdings = load_portfolio()
-
-    uploaded = st.file_uploader("Upload portfolio screenshot", type=["png", "jpg", "jpeg"])
-    guessed_tickers = []
-    if uploaded is not None:
-        with st.spinner("Reading screenshot..."):
-            guessed_tickers = extract_tickers_from_image(uploaded.read())
-        if guessed_tickers:
-            st.success(
-                f"Possible tickers found: {', '.join(guessed_tickers)}. "
-                "Added below — please confirm and enter share counts."
-            )
-        else:
-            st.warning("Couldn't confidently detect any tickers in that image. Try a clearer screenshot, or add holdings manually below.")
-
-    rows = [{"Ticker": t, "Shares": holdings.get(t, 0.0)} for t in holdings]
-    existing = set(holdings.keys())
-    for t in guessed_tickers:
-        if t not in existing:
-            rows.append({"Ticker": t, "Shares": 0.0})
-    if not rows:
-        rows = [{"Ticker": "", "Shares": 0.0}]
-
+    rows = [{"Ticker": t, "Shares": n} for t, n in holdings.items()] or [{"Ticker": "", "Shares": 0.0}]
     df = pd.DataFrame(rows)
-    st.caption("Add, edit, or remove rows below, then save to calculate.")
-    edited = st.data_editor(df, num_rows="dynamic", use_container_width=True, key="portfolio_editor")
+    edited = st.data_editor(df, num_rows="dynamic", width="stretch", key="portfolio_editor")
 
     if st.button("Save & Calculate", type="primary"):
         new_holdings = {}
         for _, row in edited.iterrows():
-            ticker = str(row["Ticker"]).strip().upper()
+            ticker = clean_ticker(row["Ticker"])
             shares = row["Shares"]
             try:
                 shares = float(shares)
             except (TypeError, ValueError):
                 shares = 0
             if ticker and shares > 0:
-                new_holdings[ticker] = shares
+                new_holdings[ticker] = new_holdings.get(ticker, 0) + shares
         save_portfolio(new_holdings)
         st.rerun()
 
     if holdings:
         with st.spinner("Calculating portfolio..."):
             snapshot = get_portfolio_snapshot(holdings)
+        missing = sorted(set(holdings) - {r["ticker"] for r in snapshot})
+        if missing:
+            st.warning(f"No price found for {', '.join(missing)}, so the totals below leave them out.")
         if snapshot:
             total_value = sum(r["market_value"] for r in snapshot)
             scores = generate_portfolio_scores(snapshot, total_value)
             render_portfolio_summary(total_value, scores)
+            render_portfolio_help()
             render_sector_allocation_chart(snapshot)
             render_largest_holdings(snapshot, total_value)
             insights = generate_portfolio_insights(snapshot, total_value)
@@ -272,9 +291,11 @@ def render_portfolio():
 
 
 def render_academy():
-    """Gate order: logged out -> auth page. Logged in but hasn't accepted
-    the disclaimer -> disclaimer gate. Both cleared -> trading dashboard."""
+    """Logged out: sign-in page. No disclaimer yet: disclaimer. Otherwise: Learn."""
     user = auth.current_user()
+    if user and db.get_user_by_id(user["id"]) is None:  # the demo database was reset
+        auth.log_out()
+        user = None
 
     if user is None:
         render_auth_page()
@@ -286,41 +307,50 @@ def render_academy():
 
     logout_col = st.columns([6, 1])[1]
     with logout_col:
-        if st.button("Log Out", use_container_width=True):
+        if st.button("Log Out", width="stretch"):
             auth.log_out()
             st.rerun()
 
     with st.spinner("Loading your account..."):
         snapshot = trading.get_portfolio_snapshot(user["id"])
+    trades = db.get_trade_history(user["id"])
+    badge_slot = st.empty()  # filled last, so a badge earned on this run shows up
 
+    lessons_tab, trading_tab = st.tabs(["Lessons", "Paper Trading"])
+    with lessons_tab:
+        render_lessons(db.get_completed_lessons(user["id"]), lambda lesson_id: db.complete_lesson(user["id"], lesson_id))
+    with trading_tab:
+        render_paper_trading(user, snapshot, trades)
+
+    with badge_slot.container():
+        render_badges(lessons.earned_badges(db.get_completed_lessons(user["id"]), trades, snapshot["rows"]))
+
+
+def render_paper_trading(user: dict, snapshot: dict, trades: list[dict]):
     render_academy_header(user["username"], snapshot["cash_balance"], snapshot["total_value"])
+
+    # The page reruns after a trade, so the message has to survive one rerun.
+    message = st.session_state.pop("trade_message", None)
+    if message:
+        st.success(message)
 
     action, ticker, shares, submitted = render_trade_form()
     if submitted:
-        if not ticker or shares <= 0:
-            st.warning("Enter a ticker and a positive number of shares.")
-        else:
-            with st.spinner(f"Processing {action.lower()} order..."):
-                if action == "BUY":
-                    success, message = trading.buy_stock(user["id"], ticker, shares)
-                else:
-                    success, message = trading.sell_stock(user["id"], ticker, shares)
-            if success:
-                st.success(message)
-                st.rerun()
-            else:
-                st.error(message)
+        with st.spinner("Getting the latest price..."):
+            success, message = trading.place_trade(user["id"], action, ticker, shares)
+        if success:
+            st.session_state["trade_message"] = message
+            st.rerun()
+        st.error(message)
 
     render_holdings_table(snapshot["rows"])
-
     if snapshot["rows"]:
-        scores = generate_portfolio_scores(snapshot["rows"], snapshot["total_value"])
-        render_portfolio_summary(snapshot["total_value"], scores)
+        # Score the invested part only. Counting cash made one stock look diversified.
+        scores = generate_portfolio_scores(snapshot["rows"], snapshot["holdings_value"])
+        render_portfolio_summary(snapshot["holdings_value"], scores, label="Invested")
+        render_portfolio_help()
         render_sector_allocation_chart(snapshot["rows"])
-        insights = generate_portfolio_insights(snapshot["rows"], snapshot["total_value"])
-        render_portfolio_insights(insights)
-
-    trades = db.get_trade_history(user["id"])
+        render_portfolio_insights(generate_portfolio_insights(snapshot["rows"], snapshot["holdings_value"]))
     render_trade_history(trades)
 
 
@@ -331,7 +361,7 @@ def render_academy():
 experience = st.session_state["experience"]
 
 if experience is None:
-    render_experience_chooser()
+    render_landing_page()
 
 elif experience == "research":
     render_main_nav("research", st.session_state["page"], len(load_watchlist()), len(load_portfolio()))

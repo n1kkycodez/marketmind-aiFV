@@ -5,6 +5,8 @@ No Streamlit imports here — keep this layer pure so it's testable.
 """
 
 from __future__ import annotations
+import html
+import re
 from typing import Any, Optional
 
 
@@ -98,3 +100,27 @@ def pct_change_color(value: Optional[float]) -> str:
 
 def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
+
+
+def esc(value: Any) -> str:
+    """Escape outside text (headlines, company names) before it goes into HTML."""
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def safe_link(url: Any) -> str:
+    """Only allow web links, so a feed can't slip in a javascript: address."""
+    url = str(url or "")
+    return esc(url) if url.startswith(("https://", "http://")) else "#"
+
+
+_TICKER_RE = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^]{0,11}$")
+
+
+def clean_ticker(text: Any) -> Optional[str]:
+    """' brk.b ' -> 'BRK-B' (Yahoo's spelling). None if it can't be a ticker."""
+    ticker = str(text or "").strip().upper().lstrip("$")
+    if not _TICKER_RE.match(ticker):
+        return None
+    if re.fullmatch(r"[A-Z]{1,5}\.[AB]", ticker):  # share classes, not foreign suffixes
+        ticker = ticker.replace(".", "-")
+    return ticker
